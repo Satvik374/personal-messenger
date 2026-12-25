@@ -5,6 +5,7 @@ import { requireUser } from '../auth/guard.js'
 import type { Repo } from '../db/repo.js'
 import type { Env } from '../env.js'
 import { errors } from '../util/errors.js'
+import type { Hub } from '../ws/hub.js'
 
 const SYNC_LIMIT = 500
 
@@ -22,8 +23,8 @@ function dmKeyFor(a: string, b: string): string {
   return [a, b].sort().join(':')
 }
 
-export function registerChatRoutes(app: FastifyInstance, deps: { repo: Repo; env: Env }): void {
-  const { repo, env } = deps
+export function registerChatRoutes(app: FastifyInstance, deps: { repo: Repo; env: Env; hub: Hub }): void {
+  const { repo, env, hub } = deps
 
   app.get('/conversations', async (request) => {
     const user = await requireUser(request, repo, env.jwtSecret)
@@ -53,6 +54,11 @@ export function registerChatRoutes(app: FastifyInstance, deps: { repo: Repo; env
       await repo.addMember(conversationId, user.id)
       await repo.addMember(conversationId, other.id)
     }
+
+    // Live sockets cache their room list at connect time. Add the new DM to both
+    // users' sockets so messages, typing and read events arrive without a reconnect.
+    hub.attachConversationToUser(user.id, conversationId)
+    hub.attachConversationToUser(other.id, conversationId)
 
     const conversation = await repo.getConversation(conversationId, user.id)
     if (!conversation) throw errors.internal('Could not open conversation')

@@ -25,6 +25,13 @@ export class Hub {
     this.clients.get(socketId)?.conversationIds.add(conversationId)
   }
 
+  /** Adds a conversation to every live socket of a user, e.g. a DM opened after they connected. */
+  attachConversationToUser(userId: string, conversationId: string): void {
+    for (const client of this.clients.values()) {
+      if (client.userId === userId) client.conversationIds.add(conversationId)
+    }
+  }
+
   isOnline(userId: string): boolean {
     for (const client of this.clients.values()) {
       if (client.userId === userId) return true

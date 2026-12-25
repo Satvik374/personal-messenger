@@ -73,7 +73,7 @@ export async function buildServer(options: BuildOptions): Promise<BuiltServer> {
 
   registerHealthRoutes(app)
   registerAuthRoutes(app, { repo, env })
-  registerChatRoutes(app, { repo, env })
+  registerChatRoutes(app, { repo, env, hub })
 
   const wss = attachSocketServer({ server: app.server, repo, hub, push, jwtSecret: env.jwtSecret })
   app.addHook('onClose', async () => {
