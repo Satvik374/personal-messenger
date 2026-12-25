@@ -186,6 +186,29 @@ describe('realtime', () => {
     await expect(client.closed).resolves.toBe(4401)
   })
 
+  it('delivers a direct message opened while both people are already connected', async () => {
+    const { alice, bob } = await setUpThreeUsers()
+    const aliceSocket = await connect(alice.accessToken)
+    const bobSocket = await connect(bob.accessToken)
+    await aliceSocket.waitFor('ready')
+    await bobSocket.waitFor('ready')
+
+    // The DM did not exist when the sockets connected, so it is not in their room list yet.
+    const dm = (
+      await ctx.app.inject({
+        method: 'POST',
+        url: '/conversations/dm',
+        headers: authHeaders(alice),
+        payload: { userId: bob.user.id },
+      })
+    ).json<{ conversation: { id: string } }>().conversation
+
+    aliceSocket.send({ t: 'send', clientId: 'dm-1', conversationId: dm.id, body: 'hi bob' })
+    const ack = await aliceSocket.waitFor('ack', (event) => event.clientId === 'dm-1')
+    const received = await bobSocket.waitFor('msg', (event) => event.message.id === ack.message.id)
+    expect(received.message.body).toBe('hi bob')
+  })
+
   it('lets a client catch up after being offline without gaps', async () => {
     const { alice, bob, groupId } = await setUpThreeUsers()
 
