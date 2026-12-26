@@ -91,9 +91,15 @@ export function registerChatRoutes(app: FastifyInstance, deps: { repo: Repo; env
     const since = Number(query.since ?? '0')
     if (!Number.isFinite(since) || since < 0) throw errors.badRequest('VALIDATION', 'Invalid cursor')
 
-    const page = await repo.syncMessages(user.id, since, query.conversationId ?? null, SYNC_LIMIT)
-    const cursor = page.messages.length > 0 ? (page.messages.at(-1)?.id ?? since) : since
-    return { messages: page.messages, hasMore: page.hasMore, cursor }
+    const conversationId = query.conversationId ?? null
+    const latest = await repo.latestMessageId(user.id, conversationId)
+    // A cursor ahead of everything the server has cannot be valid: history was reset.
+    const reset = since > latest
+    const page = await repo.syncMessages(user.id, reset ? 0 : since, conversationId, SYNC_LIMIT)
+    const cursor = page.messages.length > 0
+      ? (page.messages.at(-1)?.id ?? (reset ? 0 : since))
+      : (reset ? 0 : since)
+    return { messages: page.messages, hasMore: page.hasMore, cursor, reset }
   })
 
   app.post('/devices', async (request) => {

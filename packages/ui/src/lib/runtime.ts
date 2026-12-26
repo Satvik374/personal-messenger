@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
   MessagePage,
   Platform,
+  SyncResult,
 } from '@pm/shared'
 
 export interface SettingsStore {
@@ -28,6 +29,7 @@ export interface ChatApi {
   }): Promise<AuthSession>
   logout(): Promise<unknown>
   messages(conversationId: string, before?: number, limit?: number): Promise<MessagePage>
+  sync(since: number, conversationId?: string): Promise<SyncResult>
   openDirectMessage(userId: string): Promise<{ conversation: ConversationSummary }>
 }
 
