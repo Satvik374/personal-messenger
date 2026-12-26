@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type {
-  AuthSession,
-  ConversationSummary,
-  Message,
-  TransportStatus,
+import {
+  createReconnectCatchUpController,
+  mergeCatchUp,
+  type AuthSession,
+  type CatchUpApplyPlan,
+  type ConversationSummary,
+  type Message,
+  type TransportStatus,
 } from '@pm/shared'
 import type { Runtime } from './runtime'
 
@@ -52,6 +55,11 @@ export function useChat(
   const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const lastTypingSent = useRef(0)
   const autoSelectRef = useRef(options.autoSelectFirst ?? false)
+  const lastSeenRef = useRef<Record<string, number>>({})
+  const listCursorRef = useRef(0)
+  const readyBaselineRef = useRef<Record<string, number>>({})
+  const seenIdsRef = useRef<Set<number>>(new Set())
+  const initializedRef = useRef(false)
   const userId = session.user.id
 
   useEffect(() => {
@@ -64,10 +72,24 @@ export function useChat(
       loadedRef.current.add(conversationId)
       try {
         const page = await runtime.api.messages(conversationId, undefined, 60)
+        for (const message of page.messages) {
+          if (message.id <= 0) continue
+          lastSeenRef.current[conversationId] = Math.max(lastSeenRef.current[conversationId] ?? 0, message.id)
+          listCursorRef.current = Math.max(listCursorRef.current, message.id)
+        }
         setMessages((previous) => {
           const existing = previous[conversationId] ?? []
-          const optimistic = existing.filter((message) => message.state === 'pending' || message.state === 'failed')
-          return { ...previous, [conversationId]: [...page.messages, ...optimistic] }
+          const storedClientIds = new Set(
+            page.messages.map((message) => message.clientId).filter((id): id is string => Boolean(id)),
+          )
+          const pending = existing.filter(
+            (message) => message.id <= 0 && !(message.clientId && storedClientIds.has(message.clientId)),
+          )
+          const settled = mergeCatchUp(
+            page.messages,
+            existing.filter((message) => message.id > 0),
+          )
+          return { ...previous, [conversationId]: [...settled, ...pending] }
         })
       } catch {
         loadedRef.current.delete(conversationId)
@@ -99,14 +121,106 @@ export function useChat(
   )
 
   useEffect(() => {
+    let disposed = false
+
+    const applyCatchUpPlan = (plan: CatchUpApplyPlan): void => {
+      if (plan.resetAll) {
+        setMessages((previous) => {
+          const next: Record<string, ChatMessage[]> = {}
+          for (const [conversationId, list] of Object.entries(previous)) {
+            next[conversationId] = list.filter((message) => message.id <= 0)
+          }
+          return next
+        })
+      }
+
+      // Messages that arrived by websocket during catch-up already touched unread.
+      const unreadToAdd = plan.unreadMessages.filter((entry) => !seenIdsRef.current.has(entry.messageId))
+      for (const batch of plan.batches) {
+        for (const message of batch.messages) seenIdsRef.current.add(message.id)
+        if (loadedRef.current.has(batch.conversationId)) {
+          setMessages((previous) => ({
+            ...previous,
+            [batch.conversationId]: mergeCatchUp(previous[batch.conversationId] ?? [], batch.messages, {
+              replace: batch.reset,
+            }),
+          }))
+        }
+        if (batch.lastMessage) {
+          const last = batch.lastMessage
+          setConversations((previous) =>
+            previous.map((conversation) =>
+              conversation.id === batch.conversationId &&
+              (!conversation.lastMessage || last.id > conversation.lastMessage.id)
+                ? { ...conversation, lastMessage: last }
+                : conversation,
+            ),
+          )
+        }
+      }
+
+      if (unreadToAdd.length > 0) {
+        const counts: Record<string, number> = {}
+        for (const entry of unreadToAdd) {
+          counts[entry.conversationId] = (counts[entry.conversationId] ?? 0) + 1
+        }
+        setUnread((previous) => {
+          const next = { ...previous }
+          for (const [conversationId, count] of Object.entries(counts)) {
+            next[conversationId] = (next[conversationId] ?? 0) + count
+          }
+          return next
+        })
+      }
+
+      if (plan.readReceipts.length > 0) {
+        for (const receipt of plan.readReceipts) {
+          runtime.transport.send({
+            t: 'read',
+            conversationId: receipt.conversationId,
+            messageId: receipt.messageId,
+          })
+        }
+        setUnread((previous) => {
+          const next = { ...previous }
+          for (const receipt of plan.readReceipts) next[receipt.conversationId] = 0
+          return next
+        })
+      }
+    }
+
+    const controller = createReconnectCatchUpController(runtime.api, {
+      selfUserId: userId,
+      getActiveConversationId: () => activeRef.current,
+      getBaselines: () => readyBaselineRef.current,
+      getCursors: () => ({
+        listCursor: listCursorRef.current,
+        conversationCursors: { ...lastSeenRef.current },
+      }),
+      setCursors: (next) => {
+        listCursorRef.current = next.listCursor
+        lastSeenRef.current = { ...next.conversationCursors }
+      },
+      apply: (plan) => {
+        if (!disposed) applyCatchUpPlan(plan)
+      },
+      onError: () => {
+        // Keep the old cursors; the next reconnect retries the same gap.
+      },
+    })
+
     const appendMessage = (message: Message): void => {
+      if (message.id > 0) {
+        lastSeenRef.current[message.conversationId] = Math.max(
+          lastSeenRef.current[message.conversationId] ?? 0,
+          message.id,
+        )
+        listCursorRef.current = Math.max(listCursorRef.current, message.id)
+      }
       setMessages((previous) => {
         const list = previous[message.conversationId] ?? []
-        if (list.some((existing) => existing.id === message.id && message.id > 0)) return previous
-        const withoutOptimistic = list.filter(
-          (existing) => !(message.clientId && existing.clientId === message.clientId && existing.state === 'pending'),
-        )
-        return { ...previous, [message.conversationId]: [...withoutOptimistic, message] }
+        if (message.id > 0 && list.some((existing) => existing.id === message.id)) return previous
+        return { ...previous, [message.conversationId]: mergeCatchUp(list, [message]) }
       })
       setConversations((previous) =>
         previous.map((conversation) =>
@@ -121,15 +235,32 @@ export function useChat(
     const offEvent = runtime.transport.onEvent((event) => {
       switch (event.t) {
         case 'ready': {
+          const baseline: Record<string, number> = {}
+          for (const conversation of event.conversations) {
+            baseline[conversation.id] = conversation.lastMessage?.id ?? 0
+          }
+          readyBaselineRef.current = baseline
+          seenIdsRef.current = new Set()
+          const firstConnection = !initializedRef.current
+          initializedRef.current = true
           setConversations(event.conversations)
           setUnread(
             Object.fromEntries(event.conversations.map((conversation) => [conversation.id, conversation.unreadCount])),
           )
+          if (firstConnection) {
+            // First connect has no older cursor to replay; opening a chat loads its page.
+            lastSeenRef.current = { ...event.cursors }
+            const values = Object.values(event.cursors).filter((value) => Number.isFinite(value) && value > 0)
+            listCursorRef.current = values.length > 0 ? Math.max(...values) : 0
+          }
           const first = event.conversations[0]
           if (first && autoSelectRef.current && !activeRef.current) select(first.id)
+          if (!firstConnection) void controller.reconnect(activeRef.current)
           break
         }
         case 'msg': {
+          const alreadySeen = seenIdsRef.current.has(event.message.id)
+          if (event.message.id > 0) seenIdsRef.current.add(event.message.id)
           appendMessage(event.message)
           if (activeRef.current === event.message.conversationId) {
             runtime.transport.send({
@@ -137,7 +268,16 @@ export function useChat(
               conversationId: event.message.conversationId,
               messageId: event.message.id,
             })
-          } else if (event.message.senderId !== userId) {
+            setUnread((previous) =>
+              (previous[event.message.conversationId] ?? 0) === 0
+                ? previous
+                : { ...previous, [event.message.conversationId]: 0 },
+            )
+          } else if (
+            !alreadySeen &&
+            event.message.senderId !== userId &&
+            event.message.id > (readyBaselineRef.current[event.message.conversationId] ?? 0)
+          ) {
             setUnread((previous) => ({
               ...previous,
               [event.message.conversationId]: (previous[event.message.conversationId] ?? 0) + 1,
@@ -146,6 +286,7 @@ export function useChat(
           break
         }
         case 'ack': {
+          if (event.message.id > 0) seenIdsRef.current.add(event.message.id)
           appendMessage(event.message)
           break
         }
@@ -229,6 +370,8 @@ export function useChat(
 
     runtime.transport.connect()
     return () => {
+      disposed = true
+      controller.cancel()
       offStatus()
       offEvent()
       runtime.transport.disconnect()
