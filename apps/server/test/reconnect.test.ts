@@ -174,7 +174,7 @@ describe('reconnect catch-up', () => {
     })
     expect(listSync.statusCode).toBe(200)
     const listBody = listSync.json<{ messages: { id: number }[]; cursor: number; reset: boolean }>()
-    assert(listBody.reset)
+    expect(listBody.reset).toBe(true)
     expect(listBody.messages.map((message) => message.id)).toEqual([first.message.id, second.message.id])
     expect(listBody.cursor).toBe(second.message.id)
   })
