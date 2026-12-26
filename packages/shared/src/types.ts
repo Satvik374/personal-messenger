@@ -65,6 +65,8 @@ export interface SyncResult {
   messages: Message[]
   hasMore: boolean
   cursor: number
+  /** True when the requested cursor was ahead of server history and the server restarted from 0. */
+  reset?: boolean
 }
 
 export interface ConversationListResult {
