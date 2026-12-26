@@ -209,4 +209,52 @@ describe('realtime', () => {
     ])
     expect(body.cursor).toBeGreaterThan(0)
   })
+
+  it('announces and delivers a direct message opened while both users are connected', async () => {
+    const { alice, bob } = await setUpThreeUsers()
+    const aliceSocket = await connect(alice.accessToken)
+    const bobSocket = await connect(bob.accessToken)
+    await aliceSocket.waitFor('ready')
+    await bobSocket.waitFor('ready')
+
+    const dmId = (
+      await ctx.app.inject({
+        method: 'POST',
+        url: '/conversations/dm',
+        headers: authHeaders(alice),
+        payload: { userId: bob.user.id },
+      })
+    ).json<{ conversation: { id: string } }>().conversation.id
+
+    // Bob's live socket was joined to his rooms at connect time, so the new DM
+    // must be attached and announced rather than waiting for a reconnect.
+    const announced = await bobSocket.waitFor(
+      'conversation',
+      (event) => event.conversation.id === dmId,
+    )
+    expect(announced.conversation.members.map((member) => member.id).sort()).toEqual(
+      [alice.user.id, bob.user.id].sort(),
+    )
+    expect(announced.conversation.unreadCount).toBe(0)
+
+    aliceSocket.send({ t: 'send', clientId: 'dm-1', conversationId: dmId, body: 'hi bob' })
+    const ack = await aliceSocket.waitFor('ack', (event) => event.clientId === 'dm-1')
+    const received = await bobSocket.waitFor('msg', (event) => event.message.id === ack.message.id)
+    expect(received.message.body).toBe('hi bob')
+  })
+
+  it('tells a newly connected client which members are already online', async () => {
+    const { alice, bob } = await setUpThreeUsers()
+    const aliceSocket = await connect(alice.accessToken)
+    await aliceSocket.waitFor('ready')
+
+    // Alice went online before Bob connected; Bob still has to learn about it.
+    const bobSocket = await connect(bob.accessToken)
+    await bobSocket.waitFor('ready')
+    const presence = await bobSocket.waitFor(
+      'presence',
+      (event) => event.userId === alice.user.id,
+    )
+    expect(presence.online).toBe(true)
+  })
 })

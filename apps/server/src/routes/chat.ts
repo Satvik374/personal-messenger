@@ -5,6 +5,7 @@ import { requireUser } from '../auth/guard.js'
 import type { Repo } from '../db/repo.js'
 import type { Env } from '../env.js'
 import { errors } from '../util/errors.js'
+import type { Hub } from '../ws/hub.js'
 
 const SYNC_LIMIT = 500
 
@@ -22,8 +23,11 @@ function dmKeyFor(a: string, b: string): string {
   return [a, b].sort().join(':')
 }
 
-export function registerChatRoutes(app: FastifyInstance, deps: { repo: Repo; env: Env }): void {
-  const { repo, env } = deps
+export function registerChatRoutes(
+  app: FastifyInstance,
+  deps: { repo: Repo; env: Env; hub: Hub },
+): void {
+  const { repo, env, hub } = deps
 
   app.get('/conversations', async (request) => {
     const user = await requireUser(request, repo, env.jwtSecret)
@@ -41,6 +45,7 @@ export function registerChatRoutes(app: FastifyInstance, deps: { repo: Repo; env
 
     const key = dmKeyFor(user.id, other.id)
     let conversationId = await repo.findConversationByDmKey(key)
+    let created = false
     if (!conversationId) {
       conversationId = randomUUID()
       await repo.createConversation({
@@ -52,6 +57,18 @@ export function registerChatRoutes(app: FastifyInstance, deps: { repo: Repo; env
       })
       await repo.addMember(conversationId, user.id)
       await repo.addMember(conversationId, other.id)
+      created = true
+    }
+
+    // Live sockets join their rooms at connect time, so a DM that did not exist yet
+    // has to be attached and announced; otherwise neither side hears about it until
+    // the next reconnect. The summary is per viewer because unread counts differ.
+    if (created) {
+      for (const memberId of [user.id, other.id]) {
+        hub.attachConversationToUser(memberId, conversationId)
+        const summary = await repo.getConversation(conversationId, memberId)
+        if (summary) hub.sendToUser(memberId, { t: 'conversation', conversation: summary })
+      }
     }
 
     const conversation = await repo.getConversation(conversationId, user.id)

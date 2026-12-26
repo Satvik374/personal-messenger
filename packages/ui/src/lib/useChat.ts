@@ -149,6 +149,18 @@ export function useChat(
           appendMessage(event.message)
           break
         }
+        case 'conversation': {
+          setConversations((previous) =>
+            previous.some((conversation) => conversation.id === event.conversation.id)
+              ? previous
+              : [event.conversation, ...previous],
+          )
+          setUnread((previous) => ({
+            ...previous,
+            [event.conversation.id]: event.conversation.unreadCount,
+          }))
+          break
+        }
         case 'typing': {
           const key = `${event.conversationId}:${event.userId}`
           setTyping((previous) => {

@@ -16,6 +16,8 @@ export type ServerEvent =
       cursors: Record<string, number>
     }
   | { t: 'ack'; clientId: string; message: Message }
+  /** A conversation the socket was just added to, e.g. a freshly opened direct message. */
+  | { t: 'conversation'; conversation: ConversationSummary }
   | { t: 'msg'; message: Message }
   | { t: 'typing'; conversationId: string; userId: string; state: boolean }
   | { t: 'read'; conversationId: string; userId: string; messageId: number }

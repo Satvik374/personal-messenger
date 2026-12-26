@@ -218,7 +218,11 @@ Errors are `{error: {code, message}}` with stable codes (`INVALID_CREDENTIALS`, 
 
 Connect: `wss://<host>/socket?token=<accessToken>`. Token validated before upgrade; failure closes
 with code `4401`. On connect the server loads the user's conversations and joins those rooms — no
-global broadcast, so a message can never leak to a non-member.
+global broadcast, so a message can never leak to a non-member. A conversation created after the
+socket connected (a fresh direct message) is attached to each member's live sockets and announced
+with a `conversation` event, so neither side has to reconnect to see it. The `ready` frame is
+followed by `presence` frames for members who are already online, since presence is otherwise only
+fanned out on transitions.
 
 Client → server:
 
@@ -235,6 +239,7 @@ Server → client:
 { "t": "ready",    "user": {...}, "conversations": [...], "cursors": { "<convId>": 411 } }
 { "t": "ack",      "clientId": "uuid", "message": { "id": 412, ... } }
 { "t": "msg",      "message": { "id": 412, ... } }
+{ "t": "conversation", "conversation": { "id": "uuid", ... } } // a room this socket just joined
 { "t": "typing",   "conversationId": "uuid", "userId": "uuid", "state": true }
 { "t": "read",     "conversationId": "uuid", "userId": "uuid", "messageId": 412 }
 { "t": "presence", "userId": "uuid", "online": true, "lastSeenAt": 1730000000000 }

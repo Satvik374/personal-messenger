@@ -111,6 +111,18 @@ async function handleConnection(
     lastSeenAt: null,
   })
 
+  // Presence is otherwise only fanned out when it changes, so tell the newcomer about
+  // members who were already online; without this they stay "offline" until a change.
+  const online = new Set(deps.hub.onlineUserIds())
+  const announced = new Set<string>()
+  for (const conversation of conversations) {
+    for (const member of conversation.members) {
+      if (member.id === user.id || announced.has(member.id) || !online.has(member.id)) continue
+      announced.add(member.id)
+      send(ws, { t: 'presence', userId: member.id, online: true, lastSeenAt: null })
+    }
+  }
+
   const typingTimers = new Map<string, number>()
 
   async function onFrame(raw: string): Promise<void> {
