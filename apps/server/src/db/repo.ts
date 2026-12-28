@@ -382,6 +382,20 @@ export class Repo {
     return { messages: page, hasMore }
   }
 
+  /** Highest message id visible to a user, optionally in one conversation. */
+  async latestMessageId(userId: string, conversationId: string | null): Promise<number> {
+    const args: DbValue[] = [userId]
+    let sql = `SELECT COALESCE(MAX(msg.id), 0) AS max_id FROM messages msg
+                 JOIN members m ON m.conversation_id = msg.conversation_id
+                WHERE m.user_id = ?`
+    if (conversationId) {
+      sql += ' AND msg.conversation_id = ?'
+      args.push(conversationId)
+    }
+    const rows = await this.db.all<{ max_id: number | null }>(sql, args)
+    return Number(rows[0]?.max_id ?? 0)
+  }
+
   async syncMessages(
     userId: string,
     since: number,
