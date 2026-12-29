@@ -191,6 +191,23 @@ export class Repo {
     )
   }
 
+  /**
+   * Deletes unused invites for the given codes and returns how many were
+   * removed. Used at startup to revoke codes that were published in the
+   * repository and seeded by earlier versions; consumed invites are kept so
+   * account history stays intact.
+   */
+  async deleteUnusedInvites(codes: readonly string[]): Promise<number> {
+    let removed = 0
+    for (const code of codes) {
+      const result = await this.db.run('DELETE FROM invites WHERE code = ? AND used_by IS NULL', [
+        code,
+      ])
+      removed += result.rowsAffected
+    }
+    return removed
+  }
+
   async findInvite(code: string): Promise<{ code: string; expiresAt: number | null; usedBy: string | null } | null> {
     const rows = await this.db.all<{ code: string; expires_at: number | null; used_by: string | null }>(
       'SELECT code, expires_at, used_by FROM invites WHERE code = ? LIMIT 1',

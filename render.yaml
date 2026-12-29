@@ -20,9 +20,13 @@ services:
         sync: false
       - key: TURSO_AUTH_TOKEN
         sync: false
-      # Code a new account needs to register. Change it here or in the Render dashboard.
+      # Code a new account needs to register. It is a secret: Render prompts
+      # for it, and it must never be committed (anyone who reads this repo
+      # could otherwise register and join the shared group). Use a long
+      # random code; production refuses published or short codes at startup.
       - key: BOOTSTRAP_INVITE
-        value: FRIENDS2026
+        sync: false
       # Extra one-time codes, comma separated. Each admits one person.
+      # Optional; leave unset in the dashboard if not needed.
       - key: BOOTSTRAP_INVITES
-        value: FRIENDS2026-2
+        sync: false

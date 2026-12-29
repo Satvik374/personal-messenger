@@ -2,7 +2,7 @@ import { buildServer } from './app.js'
 import { createDb } from './db/client.js'
 import { migrate } from './db/migrate.js'
 import { Repo } from './db/repo.js'
-import { loadEnv } from './env.js'
+import { KNOWN_PUBLIC_INVITE_CODES, loadEnv } from './env.js'
 import { createPushService } from './push/fcm.js'
 
 async function main(): Promise<void> {
@@ -10,6 +10,14 @@ async function main(): Promise<void> {
   const db = createDb(env.tursoUrl, env.tursoToken)
   const schemaVersion = await migrate(db)
   const repo = new Repo(db)
+
+  // Revoke unused invites whose codes were published in this repository;
+  // earlier versions may have seeded them into this database. In development
+  // the default code is re-seeded below, so local registration still works.
+  const revoked = await repo.deleteUnusedInvites(KNOWN_PUBLIC_INVITE_CODES)
+  if (revoked > 0 && env.nodeEnv === 'production') {
+    console.warn(`[server] revoked ${revoked} unused invite(s) with publicly known codes`)
+  }
 
   // Seed the invitations friends will use. Each admits one person, and existing
   // (even consumed) invites are left untouched.

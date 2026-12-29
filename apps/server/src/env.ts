@@ -15,10 +15,43 @@ export interface Env {
   refreshTokenTtlSeconds: number
 }
 
+const DEVELOPMENT_JWT_SECRET = 'development-only-insecure-secret-change-me'
+const DEVELOPMENT_INVITE = 'FRIENDS2026'
+
+/**
+ * Invite codes that have appeared in this public repository (defaults,
+ * examples, deployment blueprint). Anyone can read them, so they must never
+ * admit an account in production; startup also deletes unused rows for them
+ * that earlier versions may have seeded into the database.
+ */
+export const KNOWN_PUBLIC_INVITE_CODES: readonly string[] = [
+  DEVELOPMENT_INVITE,
+  `${DEVELOPMENT_INVITE}-2`,
+  'change-me-invite-code',
+]
+
+const MIN_PRODUCTION_INVITE_LENGTH = 12
+const MIN_PRODUCTION_JWT_SECRET_LENGTH = 32
+
 function missing(name: string): Error {
   return new Error(
     `Missing required environment variable ${name}. See apps/server/.env.example for the full list.`,
   )
+}
+
+function assertProductionInvite(code: string, name: string): void {
+  if (KNOWN_PUBLIC_INVITE_CODES.includes(code)) {
+    throw new Error(
+      `${name} is set to an invite code published in this repository, so anyone could ` +
+        'register with it. Set it to a long random code that is not committed anywhere.',
+    )
+  }
+  if (code.length < MIN_PRODUCTION_INVITE_LENGTH) {
+    throw new Error(
+      `${name} must be at least ${MIN_PRODUCTION_INVITE_LENGTH} characters in production. ` +
+        'Use a long random code and share it privately.',
+    )
+  }
 }
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
@@ -29,20 +62,44 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   if (!jwtSecret) {
     if (isProduction) throw missing('JWT_SECRET')
     // Development only: a fixed secret so restarts do not invalidate local sessions.
-    jwtSecret = 'development-only-insecure-secret-change-me'
+    jwtSecret = DEVELOPMENT_JWT_SECRET
+  } else if (isProduction) {
+    if (jwtSecret === DEVELOPMENT_JWT_SECRET) {
+      throw new Error('JWT_SECRET is set to the development placeholder. Generate a real secret.')
+    }
+    if (jwtSecret.length < MIN_PRODUCTION_JWT_SECRET_LENGTH) {
+      throw new Error(
+        `JWT_SECRET must be at least ${MIN_PRODUCTION_JWT_SECRET_LENGTH} characters in production.`,
+      )
+    }
   }
 
   const tursoUrl = source.TURSO_DATABASE_URL ?? ''
   const tursoToken = source.TURSO_AUTH_TOKEN ?? ''
   if (isProduction && tursoUrl && !tursoToken) throw missing('TURSO_AUTH_TOKEN')
 
-  // Each invite admits one person, so the primary code gets a numbered companion
-  // by default; BOOTSTRAP_INVITES is a comma-separated list to add more.
-  const bootstrapInvite = source.BOOTSTRAP_INVITE ?? 'FRIENDS2026'
-  const extraInvites = (source.BOOTSTRAP_INVITES ?? `${bootstrapInvite}-2`).split(',')
+  // Registration is invite-only and every new account joins the shared group,
+  // so the invite code is effectively a password to the whole conversation.
+  // Development keeps a convenient default; production must provide its own
+  // secret code explicitly instead of silently seeding a published one.
+  const configuredInvite = source.BOOTSTRAP_INVITE?.trim() ?? ''
+  if (isProduction && !configuredInvite) throw missing('BOOTSTRAP_INVITE')
+  const bootstrapInvite = configuredInvite || DEVELOPMENT_INVITE
+  if (isProduction) assertProductionInvite(bootstrapInvite, 'BOOTSTRAP_INVITE')
+
+  // Each invite admits one person. Development adds a numbered companion for
+  // convenience; production only seeds extra codes listed explicitly, because
+  // a predictable "<primary>-2" companion would let anyone who learns the
+  // primary code register a second account.
+  const extraInvites = (
+    source.BOOTSTRAP_INVITES ?? (isProduction ? '' : `${bootstrapInvite}-2`)
+  ).split(',')
   const bootstrapInvites = [...new Set(
     [bootstrapInvite, ...extraInvites].map((code) => code.trim()).filter(Boolean),
   )]
+  if (isProduction) {
+    for (const code of bootstrapInvites) assertProductionInvite(code, 'BOOTSTRAP_INVITES')
+  }
 
   return {
     port: Number(source.PORT ?? 8787),

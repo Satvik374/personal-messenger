@@ -414,7 +414,7 @@ Environment variables:
 | `TURSO_AUTH_TOKEN` | Turso token |
 | `JWT_SECRET` | 32+ random bytes |
 | `FCM_SERVICE_ACCOUNT_JSON` | Base64 of the Firebase service-account JSON |
-| `BOOTSTRAP_INVITE` | First invite code, consumed at first successful register |
+| `BOOTSTRAP_INVITE` | Secret first invite code (required in production, 12+ chars, never committed; published/default codes are refused and unused ones revoked at startup), consumed at first successful register |
 | `PORT` | Provided by Render |
 
 `Dockerfile`: `node:22-alpine`, `npm ci`, build server + api types, `node dist/index.js`,
