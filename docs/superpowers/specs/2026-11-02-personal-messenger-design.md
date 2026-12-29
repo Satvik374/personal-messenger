@@ -204,7 +204,12 @@ All bodies JSON, validated with zod. Auth is a bearer access token except where 
 | GET | `/healthz` | Unauthenticated liveness probe for the keep-alive cron. **Must not touch the database** so a Turso hiccup does not read as a dead server. |
 
 Access token: 15 min JWT (`sub`, `sid`). Refresh token: opaque 32-byte random, 30 days, stored only
-as a SHA-256 hash, rotated on every use.
+as a SHA-256 hash, rotated on every use. Rotation links the retired session row to its replacement
+(`replaced_by`), forming a chain per sign-in. Every authenticated request and socket connect checks
+that the token's `sid` chain still ends at a live row, and live sockets revalidate their chain every
+minute (the same timer pings them and terminates sockets that stop answering), so logout and
+refresh-replay revocation invalidate access tokens and close sockets immediately instead of at
+access-token expiry — while a plain rotation keeps pre-refresh tokens and sockets working.
 
 Limits: message body 1–4000 characters after trim. Login 10/min/IP. Register 5/hour/IP. Send 60/min
 per user. In-memory limiters — correct because there is exactly one instance.

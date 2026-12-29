@@ -30,7 +30,11 @@ export function signAccessToken(
   return `${body}.${sign(secret, body)}`
 }
 
-export function verifyAccessToken(token: string, secret: string): AccessClaims | null {
+export function verifyAccessToken(
+  token: string,
+  secret: string,
+  options: { ignoreExpiration?: boolean } = {},
+): AccessClaims | null {
   const parts = token.split('.')
   if (parts.length !== 3) return null
   const [header, payload, signature] = parts as [string, string, string]
@@ -51,7 +55,8 @@ export function verifyAccessToken(token: string, secret: string): AccessClaims |
     return null
   }
   if (typeof claims.sub !== 'string' || typeof claims.sid !== 'string') return null
-  if (typeof claims.exp !== 'number' || claims.exp * 1000 <= Date.now()) return null
+  if (typeof claims.exp !== 'number') return null
+  if (!options.ignoreExpiration && claims.exp * 1000 <= Date.now()) return null
   return claims
 }
 

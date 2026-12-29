@@ -25,7 +25,7 @@ export async function createTestContext(): Promise<TestContext> {
   } as unknown as NodeJS.ProcessEnv)
 
   await repo.ensureInvite('TEST-INVITE', null)
-  const { app } = await buildServer({ env, repo, push: disabledPush, logger: false })
+  const { app } = await buildServer({ env, repo, push: disabledPush, logger: false, sessionCheckMs: 50 })
   return { app, repo, db, env }
 }
 

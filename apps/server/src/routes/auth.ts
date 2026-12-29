@@ -9,6 +9,7 @@ import {
   signAccessToken,
 } from '../auth/tokens.js'
 import { requireUser } from '../auth/guard.js'
+import { revokeSessionChain } from '../auth/session.js'
 import type { Repo, UserRecord } from '../db/repo.js'
 import type { Env } from '../env.js'
 import { errors } from '../util/errors.js'
@@ -55,7 +56,10 @@ export function registerAuthRoutes(
   const loginLimiter = createRateLimiter({ windowMs: 60_000, max: 10 })
   const registerLimiter = createRateLimiter({ windowMs: 60 * 60_000, max: 5 })
 
-  async function issueSession(user: UserRecord, platform: string): Promise<AuthSession> {
+  async function issueSession(
+    user: UserRecord,
+    platform: string,
+  ): Promise<{ auth: AuthSession; sessionId: string }> {
     const refreshToken = createRefreshToken()
     const sessionId = randomUUID()
     await repo.createSession({
@@ -66,13 +70,16 @@ export function registerAuthRoutes(
       expiresAt: Date.now() + env.refreshTokenTtlSeconds * 1000,
     })
     return {
-      accessToken: signAccessToken(
-        { userId: user.id, sessionId },
-        env.jwtSecret,
-        env.accessTokenTtlSeconds,
-      ),
-      refreshToken,
-      user: toUser(user),
+      auth: {
+        accessToken: signAccessToken(
+          { userId: user.id, sessionId },
+          env.jwtSecret,
+          env.accessTokenTtlSeconds,
+        ),
+        refreshToken,
+        user: toUser(user),
+      },
+      sessionId,
     }
   }
 
@@ -124,7 +131,7 @@ export function registerAuthRoutes(
     }
     await repo.addMember(groupId, userId)
 
-    return issueSession(user, 'desktop')
+    return (await issueSession(user, 'desktop')).auth
   })
 
   app.post('/auth/login', async (request) => {
@@ -137,7 +144,7 @@ export function registerAuthRoutes(
     if (!user || !valid) {
       throw errors.unauthorized('INVALID_CREDENTIALS', 'Wrong username or password')
     }
-    return issueSession(user, parsed.data.platform ?? 'desktop')
+    return (await issueSession(user, parsed.data.platform ?? 'desktop')).auth
   })
 
   app.post('/auth/refresh', async (request) => {
@@ -157,17 +164,24 @@ export function registerAuthRoutes(
     const user = await repo.findUserById(session.userId)
     if (!user) throw errors.unauthorized('REFRESH_INVALID')
 
-    // Retire the old row before returning the new pair, so replaying it is detected.
-    await repo.revokeSession(session.id)
+    // Link the retired row to its replacement before revoking it, so access
+    // tokens and sockets from before the refresh stay valid (their session
+    // chain still ends at a live row) while replaying this refresh token is
+    // still detected as reuse of a revoked row.
     const next = await issueSession(user, session.platform)
-    return { accessToken: next.accessToken, refreshToken: next.refreshToken }
+    await repo.attachReplacement(session.id, next.sessionId)
+    await repo.revokeSession(session.id)
+    return { accessToken: next.auth.accessToken, refreshToken: next.auth.refreshToken }
   })
 
   app.post('/auth/logout', async (request) => {
     const parsed = refreshSchema.safeParse(request.body)
     if (parsed.success) {
       const session = await repo.findSessionByHash(hashRefreshToken(parsed.data.refreshToken))
-      if (session) await repo.revokeSession(session.id)
+      // Revoke the whole chain, not just the presented row: if this token was
+      // already rotated, the live replacement must end too, and with it every
+      // access token and socket the chain ever issued.
+      if (session) await revokeSessionChain(repo, session.id)
     }
     return { ok: true as const }
   })

@@ -55,6 +55,30 @@ function toMessage(row: MessageRow): Message {
   }
 }
 
+interface SessionRow {
+  id: string
+  user_id: string
+  token_hash: string
+  platform: string
+  created_at: number
+  expires_at: number
+  revoked_at: number | null
+  replaced_by: string | null
+}
+
+function toSessionRecord(row: SessionRow): SessionRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    tokenHash: row.token_hash,
+    platform: row.platform,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    revokedAt: row.revoked_at,
+    replacedBy: row.replaced_by,
+  }
+}
+
 export interface SessionRecord {
   id: string
   userId: string
@@ -129,28 +153,18 @@ export class Repo {
   }
 
   async findSessionByHash(tokenHash: string): Promise<SessionRecord | null> {
-    const rows = await this.db.all<{
-      id: string
-      user_id: string
-      token_hash: string
-      platform: string
-      created_at: number
-      expires_at: number
-      revoked_at: number | null
-      replaced_by: string | null
-    }>('SELECT * FROM sessions WHERE token_hash = ? LIMIT 1', [tokenHash])
-    const row = rows[0]
-    if (!row) return null
-    return {
-      id: row.id,
-      userId: row.user_id,
-      tokenHash: row.token_hash,
-      platform: row.platform,
-      createdAt: row.created_at,
-      expiresAt: row.expires_at,
-      revokedAt: row.revoked_at,
-      replacedBy: row.replaced_by,
-    }
+    const rows = await this.db.all<SessionRow>(
+      'SELECT * FROM sessions WHERE token_hash = ? LIMIT 1',
+      [tokenHash],
+    )
+    return rows[0] ? toSessionRecord(rows[0]) : null
+  }
+
+  async findSessionById(sessionId: string): Promise<SessionRecord | null> {
+    const rows = await this.db.all<SessionRow>('SELECT * FROM sessions WHERE id = ? LIMIT 1', [
+      sessionId,
+    ])
+    return rows[0] ? toSessionRecord(rows[0]) : null
   }
 
   async attachReplacement(sessionId: string, replacementId: string): Promise<void> {

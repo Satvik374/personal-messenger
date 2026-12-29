@@ -16,6 +16,8 @@ export interface BuildOptions {
   repo: Repo
   push: PushService
   logger?: boolean
+  /** How often live sockets are pinged and their session revalidated. */
+  sessionCheckMs?: number
 }
 
 export interface BuiltServer {
@@ -75,7 +77,14 @@ export async function buildServer(options: BuildOptions): Promise<BuiltServer> {
   registerAuthRoutes(app, { repo, env })
   registerChatRoutes(app, { repo, env, hub })
 
-  const wss = attachSocketServer({ server: app.server, repo, hub, push, jwtSecret: env.jwtSecret })
+  const wss = attachSocketServer({
+    server: app.server,
+    repo,
+    hub,
+    push,
+    jwtSecret: env.jwtSecret,
+    sessionCheckMs: options.sessionCheckMs,
+  })
   app.addHook('onClose', async () => {
     await new Promise<void>((resolve) => wss.close(() => resolve()))
   })

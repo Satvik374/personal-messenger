@@ -8,6 +8,7 @@ import {
   type ServerEvent,
   type User,
 } from '@pm/shared'
+import { authenticateAccessToken, isSessionLive } from '../auth/session.js'
 import { verifyAccessToken } from '../auth/tokens.js'
 import type { Repo, UserRecord } from '../db/repo.js'
 import type { PushService } from '../push/fcm.js'
@@ -22,7 +23,11 @@ export interface SocketDeps {
   hub: Hub
   push: PushService
   jwtSecret: string
+  /** How often live sockets are pinged and their session revalidated. */
+  sessionCheckMs?: number
 }
+
+const DEFAULT_SESSION_CHECK_MS = 60_000
 
 function toUser(record: UserRecord): User {
   return {
@@ -81,17 +86,18 @@ async function handleConnection(
   deps: SocketDeps,
 ): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://localhost')
-  const claims = verifyAccessToken(url.searchParams.get('token') ?? '', deps.jwtSecret)
-  if (!claims) {
+  // A well-formed token is not enough: its session chain must still be live,
+  // so a logged-out session cannot reconnect with its last access token.
+  const auth = await authenticateAccessToken(
+    deps.repo,
+    url.searchParams.get('token') ?? '',
+    deps.jwtSecret,
+  )
+  if (!auth) {
     ws.close(WS_UNAUTHORIZED, 'unauthorized')
     return
   }
-
-  const user = await deps.repo.findUserById(claims.sub)
-  if (!user) {
-    ws.close(WS_UNAUTHORIZED, 'unauthorized')
-    return
-  }
+  const { user, claims } = auth
 
   const socketId = randomUUID()
   const conversations = await deps.repo.listConversations(user.id)
@@ -211,11 +217,41 @@ async function handleConnection(
     })
   })
 
+  // A socket outlives its 15-minute access token, but not its session:
+  // revalidate the session chain on a timer so logout and replay-revocation
+  // close live sockets too. The same timer is the heartbeat — a socket that
+  // misses a pong is dead (half-open TCP, sleeping phone) and is terminated
+  // so presence does not claim its owner is online forever.
+  let alive = true
+  ws.on('pong', () => {
+    alive = true
+  })
+  const sessionTimer = setInterval(() => {
+    void (async () => {
+      if (!alive) {
+        ws.terminate()
+        return
+      }
+      alive = false
+      try {
+        ws.ping()
+      } catch {
+        ws.terminate()
+        return
+      }
+      if (!(await isSessionLive(deps.repo, claims.sid, user.id))) {
+        ws.close(WS_UNAUTHORIZED, 'unauthorized')
+      }
+    })().catch(() => undefined)
+  }, deps.sessionCheckMs ?? DEFAULT_SESSION_CHECK_MS)
+  sessionTimer.unref()
+
   ws.on('error', () => {
     ws.close()
   })
 
   ws.on('close', () => {
+    clearInterval(sessionTimer)
     void (async () => {
       deps.hub.remove(socketId)
       const seenAt = Date.now()
