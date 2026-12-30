@@ -5,13 +5,25 @@ export interface RateLimiter {
 }
 
 /** Tiny fixed-window limiter. Correct here because the server runs as one instance. */
-export function createRateLimiter(options: { windowMs: number; max: number }): RateLimiter {
+export function createRateLimiter(options: {
+  windowMs: number
+  max: number
+  /** Hard cap on tracked keys, so key-spam cannot grow memory without bound. */
+  maxBuckets?: number
+}): RateLimiter {
+  const maxBuckets = options.maxBuckets ?? 10_000
   const buckets = new Map<string, { count: number; resetAt: number }>()
 
   function prune(now: number): void {
-    if (buckets.size < 5000) return
+    if (buckets.size < maxBuckets) return
     for (const [key, bucket] of buckets) {
       if (bucket.resetAt <= now) buckets.delete(key)
+    }
+    // Still full of live buckets: evict the ones expiring soonest (Map keeps
+    // insertion order, and resetAt grows with insertion within a window).
+    for (const key of buckets.keys()) {
+      if (buckets.size < maxBuckets) break
+      buckets.delete(key)
     }
   }
 

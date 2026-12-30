@@ -41,7 +41,7 @@ export async function buildServer(options: BuildOptions): Promise<BuiltServer> {
               censor: '[redacted]',
             },
           },
-    trustProxy: true,
+    trustProxy: env.trustProxy,
     bodyLimit: 64 * 1024,
   })
 

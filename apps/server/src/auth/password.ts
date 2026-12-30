@@ -22,6 +22,16 @@ function derive(
   })
 }
 
+/**
+ * A real scrypt hash of a random throwaway password, with the same cost
+ * parameters as hashPassword. Login verifies against this when the username
+ * does not exist, so "no such user" takes the same scrypt time as "wrong
+ * password" instead of answering instantly and revealing which usernames
+ * are registered.
+ */
+export const DUMMY_PASSWORD_HASH =
+  'scrypt$16384$8$1$EQ0oSmYOt6byQrkUrHAPGw==$zoChf7wxzC0+niywCXWieZNgbBRTab45Cs0xW0bul+6Ctgc082YjQ/oKt3J9H4k37mSqYp29Yd74BX1RBzriaQ=='
+
 /** Format: scrypt$N$r$p$saltB64$hashB64 */
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(SALT_LENGTH)

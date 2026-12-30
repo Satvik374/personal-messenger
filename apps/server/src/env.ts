@@ -13,6 +13,13 @@ export interface Env {
   bootstrapInvites: string[]
   accessTokenTtlSeconds: number
   refreshTokenTtlSeconds: number
+  /**
+   * Whether X-Forwarded-For may decide request.ip (rate-limit buckets).
+   * Only safe behind a proxy that overwrites the header (e.g. Render);
+   * on a directly exposed server any client could spoof a fresh IP per
+   * request and walk around every IP rate limit. Default off.
+   */
+  trustProxy: boolean
 }
 
 const DEVELOPMENT_JWT_SECRET = 'development-only-insecure-secret-change-me'
@@ -101,7 +108,13 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     for (const code of bootstrapInvites) assertProductionInvite(code, 'BOOTSTRAP_INVITES')
   }
 
+  const trustProxyRaw = source.TRUST_PROXY?.trim().toLowerCase()
+  if (trustProxyRaw !== undefined && !['true', '1', 'false', '0', ''].includes(trustProxyRaw)) {
+    throw new Error('TRUST_PROXY must be true or false.')
+  }
+
   return {
+    trustProxy: trustProxyRaw === 'true' || trustProxyRaw === '1',
     port: Number(source.PORT ?? 8787),
     host: source.HOST ?? '0.0.0.0',
     nodeEnv,

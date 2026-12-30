@@ -13,6 +13,11 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Render's proxy overwrites X-Forwarded-For, so request.ip (the
+      # rate-limit bucket key) may trust it. Never set this on a directly
+      # exposed server: clients could spoof a fresh IP per request.
+      - key: TRUST_PROXY
+        value: "true"
       - key: JWT_SECRET
         generateValue: true
       # Paste these from the Turso dashboard when Render asks for them.

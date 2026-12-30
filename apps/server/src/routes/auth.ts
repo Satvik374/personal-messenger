@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { AuthSession, User } from '@pm/shared'
-import { hashPassword, verifyPassword } from '../auth/password.js'
+import { DUMMY_PASSWORD_HASH, hashPassword, verifyPassword } from '../auth/password.js'
 import {
   createRefreshToken,
   hashRefreshToken,
@@ -54,7 +54,13 @@ export function registerAuthRoutes(
 ): void {
   const { repo, env } = deps
   const loginLimiter = createRateLimiter({ windowMs: 60_000, max: 10 })
+  // Per-username as well as per-IP: a distributed guesser rotating IPs
+  // still hits a ceiling on the one account being targeted.
+  const loginUserLimiter = createRateLimiter({ windowMs: 5 * 60_000, max: 20 })
   const registerLimiter = createRateLimiter({ windowMs: 60 * 60_000, max: 5 })
+  // Refresh/logout were unlimited: token guessing hammered the database,
+  // and replaying a revoked token triggers revoke-all for that user.
+  const refreshLimiter = createRateLimiter({ windowMs: 60_000, max: 30 })
 
   async function issueSession(
     user: UserRecord,
@@ -138,9 +144,17 @@ export function registerAuthRoutes(
     const parsed = loginSchema.safeParse(request.body)
     if (!parsed.success) throw errors.badRequest('VALIDATION', 'Invalid input')
     if (!loginLimiter.check(request.ip)) throw errors.tooMany('Too many attempts. Try later.')
+    if (!loginUserLimiter.check(parsed.data.username.toLowerCase())) {
+      throw errors.tooMany('Too many attempts. Try later.')
+    }
 
     const user = await repo.findUserByUsername(parsed.data.username)
-    const valid = user ? await verifyPassword(parsed.data.password, user.passwordHash) : false
+    // Always pay the scrypt cost, even for unknown usernames, so response
+    // time does not reveal whether the account exists.
+    const valid = await verifyPassword(
+      parsed.data.password,
+      user?.passwordHash ?? DUMMY_PASSWORD_HASH,
+    )
     if (!user || !valid) {
       throw errors.unauthorized('INVALID_CREDENTIALS', 'Wrong username or password')
     }
@@ -148,6 +162,7 @@ export function registerAuthRoutes(
   })
 
   app.post('/auth/refresh', async (request) => {
+    if (!refreshLimiter.check(request.ip)) throw errors.tooMany('Too many attempts. Try later.')
     const parsed = refreshSchema.safeParse(request.body)
     if (!parsed.success) throw errors.badRequest('VALIDATION', 'Invalid input')
 
@@ -175,6 +190,7 @@ export function registerAuthRoutes(
   })
 
   app.post('/auth/logout', async (request) => {
+    if (!refreshLimiter.check(request.ip)) throw errors.tooMany('Too many attempts. Try later.')
     const parsed = refreshSchema.safeParse(request.body)
     if (parsed.success) {
       const session = await repo.findSessionByHash(hashRefreshToken(parsed.data.refreshToken))
