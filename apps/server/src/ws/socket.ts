@@ -12,10 +12,30 @@ import { authenticateAccessToken, isSessionLive } from '../auth/session.js'
 import { verifyAccessToken } from '../auth/tokens.js'
 import type { Repo, UserRecord } from '../db/repo.js'
 import type { PushService } from '../push/fcm.js'
+import { createRateLimiter, type RateLimiter } from '../util/rate-limit.js'
 import type { Hub } from './hub.js'
 
 const MAX_BODY = 4000
 const TYPING_THROTTLE_MS = 2000
+
+/**
+ * Websocket abuse bounds, keyed by user (not socket) so opening more
+ * sockets does not multiply the allowance. Sends were unlimited: one
+ * authenticated client could flood the database, every member's socket
+ * and offline members' push notifications as fast as it could write
+ * frames. 60 per 10s stays above the client's 50-message offline queue
+ * flush while capping a flood at a trickle. The other frames are cheaper
+ * but typing/read still cost a membership lookup (and read a database
+ * write plus broadcast) each, so they share a 240/minute allowance —
+ * far above the real client's ping (25s), typing (3s) and read traffic.
+ */
+const SEND_LIMIT = { windowMs: 10_000, max: 60 }
+const FRAME_LIMIT = { windowMs: 60_000, max: 240 }
+
+interface SocketLimiters {
+  send: RateLimiter
+  frame: RateLimiter
+}
 
 export interface SocketDeps {
   server: HttpServer
@@ -54,6 +74,12 @@ function preview(body: string): string {
 
 export function attachSocketServer(deps: SocketDeps): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
+  // One pair of limiters per server, shared by every socket: the buckets
+  // are keyed by user id inside handleConnection.
+  const limiters: SocketLimiters = {
+    send: createRateLimiter(SEND_LIMIT),
+    frame: createRateLimiter(FRAME_LIMIT),
+  }
 
   deps.server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url ?? '/', 'http://localhost')
@@ -74,7 +100,7 @@ export function attachSocketServer(deps: SocketDeps): WebSocketServer {
   })
 
   wss.on('connection', (ws, request) => {
-    void handleConnection(ws, request, deps)
+    void handleConnection(ws, request, deps, limiters)
   })
 
   return wss
@@ -84,6 +110,7 @@ async function handleConnection(
   ws: WebSocket,
   request: IncomingMessage,
   deps: SocketDeps,
+  limiters: SocketLimiters,
 ): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://localhost')
   // A well-formed token is not enough: its session chain must still be live,
@@ -135,6 +162,12 @@ async function handleConnection(
     const event = parseClientEvent(raw)
     if (!event) return
 
+    if (event.t !== 'send' && !limiters.frame.check(user!.id)) {
+      // Silently dropped: these frames have no clientId to fail, and an
+      // error frame per excess frame would just be another flood.
+      return
+    }
+
     if (event.t === 'ping') {
       send(ws, { t: 'pong', ts: event.ts })
       return
@@ -170,6 +203,12 @@ async function handleConnection(
     }
 
     // event.t === 'send'
+    if (!limiters.send.check(user!.id)) {
+      // The clientId lets the client mark exactly this bubble failed
+      // instead of retrying it into the same wall.
+      send(ws, { t: 'error', code: 'RATE_LIMITED', clientId: event.clientId })
+      return
+    }
     const body = event.body.trim()
     if (!body || body.length > MAX_BODY) {
       send(ws, { t: 'error', code: 'VALIDATION', clientId: event.clientId })
